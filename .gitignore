@@ -7,3 +7,10 @@
 /docs/Manifest*.toml
 /agent_resources/
 /.migration-backups/
+# Previously covered by the DyadDemos root .gitignore
+**/Manifest*.toml
+**/.dyadcache
+/docs/src/analyses/
+/docs/src/components/
+/docs/src/tests
+/docs/src/connectors

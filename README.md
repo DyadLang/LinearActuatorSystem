@@ -12,6 +12,16 @@ starts pushing back on the carriage. The controller has to hold the commanded
 speed through that load hit without drawing more current than the motor drive
 allows.
 
+## Get this demo
+
+This demo is part of the [DyadDemos](https://github.com/DyadLang/DyadDemos) collection.
+Get it on its own with:
+
+```sh
+git clone https://github.com/DyadLang/LinearActuatorSystem.git
+cd LinearActuatorSystem
+```
+
 ## How it is put together
 
 ```
