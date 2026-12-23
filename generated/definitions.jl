@@ -21,6 +21,10 @@ import BlockComponents
 let api = isdefined(BlockComponents, :__dyad_constructor_api) ? BlockComponents.__dyad_constructor_api : 1
   api == 2 || error("BlockComponents was generated with Dyad constructor API version $api, but LinearActuatorSystem requires version 2 (the `__overrides` dict override channel). Regenerate BlockComponents with the same Dyad compiler that generated LinearActuatorSystem.")
 end
+import DiscreteComponents
+let api = isdefined(DiscreteComponents, :__dyad_constructor_api) ? DiscreteComponents.__dyad_constructor_api : 1
+  api == 2 || error("DiscreteComponents was generated with Dyad constructor API version $api, but LinearActuatorSystem requires version 2 (the `__overrides` dict override channel). Regenerate DiscreteComponents with the same Dyad compiler that generated LinearActuatorSystem.")
+end
 import DyadData
 import DyadExampleComponents
 let api = isdefined(DyadExampleComponents, :__dyad_constructor_api) ? DyadExampleComponents.__dyad_constructor_api : 1
@@ -221,12 +225,27 @@ component.
 end
 
 
+include("ActuatorController_definition.jl")
 include("AveragedHBridge_definition.jl")
 include("AveragedPWM_definition.jl")
 include("CascadeController_definition.jl")
+include("CppCurrentController_definition.jl")
+include("DigitalCascadeController_definition.jl")
+include("DiscreteSpeedController_definition.jl")
+include("FrictionCurvesAnalysis_definition.jl")
+include("FrictionCurves_definition.jl")
+include("Friction_definition.jl")
 include("HallSpeedSensor_definition.jl")
 include("Hello_definition.jl")
 include("LeadScrewDriveTrain_definition.jl")
+include("LinearActuatorContinuousTransient_definition.jl")
+include("LinearActuatorContinuous_definition.jl")
+include("LinearActuatorCoulombFrictionTransient_definition.jl")
+include("LinearActuatorCoulombFriction_definition.jl")
+include("LinearActuatorLinearFrictionTransient_definition.jl")
+include("LinearActuatorLinearFriction_definition.jl")
+include("LinearActuatorNoFrictionTransient_definition.jl")
+include("LinearActuatorNoFriction_definition.jl")
 include("LinearActuatorTransient_definition.jl")
 include("LinearActuator_definition.jl")
 include("SpeedProfile_definition.jl")

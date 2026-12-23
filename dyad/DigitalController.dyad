@@ -1,0 +1,345 @@
+# ============================================================================
+# The digital controller: a discrete speed PI and a C++ current PI
+# ============================================================================
+#
+# `CascadeController` (CascadeController.dyad) is the continuous design model
+# of the controller. This file is what would run on the drive's
+# microcontroller:
+#
+#   n* ─▶ Sampler ─▶ ┌─────────────────┐            ┌───────────────────┐
+#                    │ speed PI (z)    │─▶ ZOH ─▶ i* │ C++ current PI    │─▶ v*
+#   n  ─▶ Sampler ─▶ └─────────────────┘   i ─────▶ │ (held between Ts) │
+#             ▲ PeriodicClock (Ts_speed)            └───────────────────┘
+#                                                       every Ts_current
+#
+# The speed loop comes from the DiscreteComponents library. The current loop
+# is ordinary C++ (../cpp/current_controller.cpp) called once per sample, the
+# way the production code would be tested in the loop.
+#
+# `ActuatorController` picks one of the two with a structural flag, so the
+# actuator can be simulated with either and the results compared.
+
+"""
+Discrete PI speed controller sampled every `Ts` seconds. Speed in rpm in,
+current reference in A out, limited to `±I_max` with anti-windup.
+
+Only a grouping of library blocks (clock, samplers, discrete PI, hold), so
+the controller diagram shows one box. The samplers move the continuous
+signals onto the controller's clock and the zero-order hold brings the
+result back to continuous time, as an ADC / DAC pair would on the target.
+"""
+component DiscreteSpeedController
+  "Speed reference (rpm)"
+  n_ref = RealInput() {^n_ref}
+  "Measured speed (rpm)"
+  n_meas = RealInput() {^n_meas}
+  "Current reference (A), held between samples"
+  i_ref = RealOutput() {^i_ref}
+  clock = DiscreteComponents.PeriodicClock(dt = Ts) {^clock}
+  ref_sampler = DiscreteComponents.Sampler() {^ref_sampler}
+  meas_sampler = DiscreteComponents.Sampler() {^meas_sampler}
+  pi = DiscreteComponents.DiscretePIDStandard(K = K, Ti = Ti, with_D = false, y_max = I_max) {^pi}
+  zoh = DiscreteComponents.ZeroOrderHold() {^zoh}
+  "Sample period"
+  structural parameter Ts::Real = 1e-3
+  "Proportional gain (A/rpm)"
+  parameter K::Real = 0.0079
+  "Integral time"
+  parameter Ti::Time = 6.25e-3
+  "Current reference limit"
+  parameter I_max::Current = 8.0
+relations
+  connect(n_ref, ref_sampler.u) {^id1}
+  connect(ref_sampler.y, pi.u_s) {^id2}
+  connect(n_meas, meas_sampler.u) {^id3}
+  connect(meas_sampler.y, pi.u_m, clock.y) {^id4}
+  connect(pi.y, zoh.u) {^id5}
+  connect(zoh.y, i_ref) {^id6}
+metadata {
+  "Dyad": {"icons": {"default": "dyad://LinearActuatorSystem/SpeedController.svg"}},
+  "_links": {
+    "n_ref": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": -100, "y1": 220, "x2": 0, "y2": 320, "rot": 0}}
+      }
+    },
+    "n_meas": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": -100, "y1": 680, "x2": 0, "y2": 780, "rot": 0}}
+      }
+    },
+    "i_ref": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": 1000, "y1": 450, "x2": 1100, "y2": 550, "rot": 0}}
+      }
+    },
+    "ref_sampler": {
+      "Dyad": {
+        "placement": {"diagram": {"iconName": "default", "x1": 150, "y1": 220, "x2": 250, "y2": 320, "rot": 0}}
+      }
+    },
+    "meas_sampler": {
+      "Dyad": {
+        "placement": {"diagram": {"iconName": "default", "x1": 150, "y1": 680, "x2": 250, "y2": 780, "rot": 0}}
+      }
+    },
+    "pi": {
+      "Dyad": {
+        "placement": {"diagram": {"iconName": "default", "x1": 450, "y1": 400, "x2": 650, "y2": 600, "rot": 0}}
+      }
+    },
+    "zoh": {
+      "Dyad": {
+        "placement": {"diagram": {"iconName": "default", "x1": 750, "y1": 450, "x2": 850, "y2": 550, "rot": 0}}
+      }
+    },
+    "clock": {
+      "Dyad": {
+        "placement": {"diagram": {"iconName": "default", "x1": 450, "y1": 780, "x2": 550, "y2": 880, "rot": 0}}
+      }
+    },
+    "id1": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
+    "id2": {
+      "Dyad": {
+        "edges": [{"S": 1, "M": [{"x": 350, "y": 270}, {"x": 350, "y": 444}], "E": 2}],
+        "renderStyle": "standard"
+      }
+    },
+    "id3": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
+    "id4": {
+      "Dyad": {
+        "edges": [
+          {"S": 1, "M": [], "E": -1},
+          {"S": -1, "M": [{"x": 350, "y": 548}], "E": 2},
+          {"S": -1, "M": [{"x": 350, "y": 830}], "E": 3}
+        ],
+        "junctions": [{"x": 350, "y": 730}],
+        "renderStyle": "standard"
+      }
+    },
+    "id5": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
+    "id6": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}}
+  }
+}
+end
+
+"""
+Discrete PI current controller executed in C++ (software in the loop).
+
+Every `Ts` seconds the C++ function `current_ctrl_step` is called with the
+current reference and the measured current, and returns the new voltage
+command, which is held until the next sample. The integrator state is owned
+by the simulation and passed in and out of the C++ code on every call, so
+the function itself holds no memory between calls.
+
+Dyad only declares the interface here (`external component`). The
+implementation, in `dyad/cpp_current_controller.jl`, builds the
+ModelingToolkit system and calls into the shared library through `ccall`.
+The library is compiled from `cpp/current_controller.cpp` the first time it
+is needed; see `LinearActuatorSystem.build_current_controller()`.
+"""
+external component CppCurrentController
+  "Current reference (A)"
+  i_ref = RealInput() {^i_ref}
+  "Measured current (A)"
+  i_meas = RealInput() {^i_meas}
+  "Voltage command to the power stage (V)"
+  v = RealOutput() {^v}
+  "Proportional gain (V/A)"
+  parameter kp::Real = 4.0
+  "Integral gain (V/(A·s))"
+  parameter ki::Real = 4000.0
+  "Voltage command limit (symmetric)"
+  parameter v_max::Voltage = 23.52
+  "Sample period of the C++ task"
+  structural parameter Ts::Real = 5e-5
+relations
+metadata {
+  "Dyad": {"icons": {"default": "dyad://LinearActuatorSystem/CppCurrentController.svg"}},
+  "_links": {
+    "i_ref": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": -100, "y1": 220, "x2": 0, "y2": 320, "rot": 0}}
+      }
+    },
+    "i_meas": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": -100, "y1": 680, "x2": 0, "y2": 780, "rot": 0}}
+      }
+    },
+    "v": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": 1000, "y1": 450, "x2": 1100, "y2": 550, "rot": 0}}
+      }
+    }
+  }
+}
+end
+
+"""
+Cascaded speed / current controller as it runs on the drive: the
+`DiscreteSpeedController` (every `Ts_speed`) feeding the `CppCurrentController`
+(every `Ts_current`). Same connectors and gains as `CascadeController`; the
+C++ integral gain is `Kp_i / Ti_i`.
+"""
+component DigitalCascadeController
+  "Speed reference (rpm)"
+  n_ref = RealInput() {^n_ref}
+  "Measured speed (rpm)"
+  n_meas = RealInput() {^n_meas}
+  "Measured armature current (A)"
+  i_meas = RealInput() {^i_meas}
+  "Bridge voltage command (V)"
+  v_ref = RealOutput() {^v_ref}
+  speed_ctrl = DiscreteSpeedController(Ts = Ts_speed, K = Kp_n, Ti = Ti_n, I_max = I_max) {^speed_ctrl}
+  current_ctrl = CppCurrentController(kp = Kp_i, ki = Kp_i / Ti_i, v_max = V_max, Ts = Ts_current) {^current_ctrl}
+  "Speed loop sample period"
+  structural parameter Ts_speed::Real = 5e-4
+  "Current loop sample period"
+  structural parameter Ts_current::Real = 5e-5
+  "Speed controller proportional gain (A/rpm)"
+  parameter Kp_n::Real = 0.0079
+  "Speed controller integral time"
+  parameter Ti_n::Time = 6.25e-3
+  "Current reference limit"
+  parameter I_max::Current = 8.0
+  "Current controller proportional gain (V/A)"
+  parameter Kp_i::Real = 4.0
+  "Current controller integral time"
+  parameter Ti_i::Time = 1e-3
+  "Voltage command limit"
+  parameter V_max::Voltage = 23.52
+relations
+  connect(n_ref, speed_ctrl.n_ref) {^c1}
+  connect(n_meas, speed_ctrl.n_meas) {^c2}
+  connect(speed_ctrl.i_ref, current_ctrl.i_ref) {^c3}
+  connect(i_meas, current_ctrl.i_meas) {^c4}
+  connect(current_ctrl.v, v_ref) {^c5}
+metadata {
+  "Dyad": {
+    "icons": {"default": "dyad://LinearActuatorSystem/CascadeController.svg"},
+    "labels": [
+      {"label": "$(instance)", "x": 500, "y": -400, "rot": 0},
+      {"label": "speed PI (z): Kp=$(Kp_n), Ti=$(Ti_n)", "x": 500, "y": -240, "rot": 0, "attrs": {"font-size": "110", "fill": "#555"}},
+      {"label": "current PI (C++): Kp=$(Kp_i), Ti=$(Ti_i)", "x": 500, "y": -100, "rot": 0, "attrs": {"font-size": "110", "fill": "#555"}},
+      {"label": "Discrete speed loop  →  C++ current loop", "x": 500, "y": 140, "rot": 0, "layer": "diagram", "attrs": {"font-size": "30", "font-weight": "bold", "fill": "#1f4e79"}},
+      {"label": "n* [rpm]", "x": 100, "y": 440, "rot": 0, "layer": "diagram", "attrs": {"font-size": "22", "fill": "#00007f"}},
+      {"label": "n [rpm] (Hall)", "x": 110, "y": 960, "rot": 0, "layer": "diagram", "attrs": {"font-size": "22", "fill": "#00007f"}},
+      {"label": "i* [A]", "x": 500, "y": 475, "rot": 0, "layer": "diagram", "attrs": {"font-size": "22", "fill": "#00007f"}},
+      {"label": "i [A]", "x": 520, "y": 960, "rot": 0, "layer": "diagram", "attrs": {"font-size": "22", "fill": "#00007f"}},
+      {"label": "v* [V]", "x": 880, "y": 510, "rot": 0, "layer": "diagram", "attrs": {"font-size": "22", "fill": "#00007f"}}
+    ]
+  },
+  "_links": {
+    "n_ref": {
+      "Dyad": {
+        "placement": {
+          "icon": {"iconName": "input", "x1": -100, "y1": 450, "x2": 0, "y2": 550},
+          "diagram": {"iconName": "input", "x1": -100, "y1": 410, "x2": 0, "y2": 510}
+        }
+      }
+    },
+    "n_meas": {
+      "Dyad": {
+        "placement": {
+          "icon": {"iconName": "input", "x1": 200, "y1": 1000, "x2": 300, "y2": 1100, "rot": 270},
+          "diagram": {"iconName": "input", "x1": 150, "y1": 1000, "x2": 250, "y2": 1100, "rot": 270}
+        }
+      }
+    },
+    "i_meas": {
+      "Dyad": {
+        "placement": {
+          "icon": {"iconName": "input", "x1": 600, "y1": 1000, "x2": 700, "y2": 1100, "rot": 270},
+          "diagram": {"iconName": "input", "x1": 510, "y1": 1000, "x2": 610, "y2": 1100, "rot": 270}
+        }
+      }
+    },
+    "v_ref": {
+      "Dyad": {
+        "placement": {
+          "icon": {"iconName": "output", "x1": 1000, "y1": 450, "x2": 1100, "y2": 550},
+          "diagram": {"iconName": "output", "x1": 1000, "y1": 479, "x2": 1100, "y2": 579}
+        }
+      }
+    },
+    "speed_ctrl": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 250, "y1": 419.5, "x2": 400, "y2": 569.5, "rot": 0}}}},
+    "current_ctrl": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 600, "y1": 454, "x2": 750, "y2": 604, "rot": 0}}}},
+    "c1": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
+    "c2": {"Dyad": {"edges": [{"S": 1, "M": [{"x": 200, "y": 529}], "E": 2}], "renderStyle": "standard"}},
+    "c3": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
+    "c4": {"Dyad": {"edges": [{"S": 1, "M": [{"x": 560, "y": 563.5}], "E": 2}], "renderStyle": "standard"}},
+    "c5": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}}
+  }
+}
+end
+
+"""
+The actuator's controller, continuous or digital.
+
+With `digital = true` (the default) this is the `DigitalCascadeController`:
+discrete speed PI every `Ts_speed`, C++ current PI every `Ts_current`. With
+`digital = false` it is the continuous `CascadeController` with the same
+gains, the twin to use for linearization and loop shaping (a clocked model
+cannot be linearized directly).
+"""
+component ActuatorController
+  "Speed reference (rpm)"
+  n_ref = RealInput() {^n_ref}
+  "Measured speed (rpm)"
+  n_meas = RealInput() {^n_meas}
+  "Measured armature current (A)"
+  i_meas = RealInput() {^i_meas}
+  "Bridge voltage command (V)"
+  v_ref = RealOutput() {^v_ref}
+  digital_ctrl = DigitalCascadeController(Ts_speed = Ts_speed, Ts_current = Ts_current, Kp_n = Kp_n, Ti_n = Ti_n, I_max = I_max, Kp_i = Kp_i, Ti_i = Ti_i, V_max = V_max) if digital {^digital_ctrl}
+  continuous_ctrl = CascadeController(Kp_n = Kp_n, Ti_n = Ti_n, I_max = I_max, Kp_i = Kp_i, Ti_i = Ti_i, V_max = V_max) if !digital {^continuous_ctrl}
+  "Digital (discrete + C++) controller if true, continuous twin if false"
+  structural parameter digital::Boolean = true
+  "Speed loop sample period"
+  structural parameter Ts_speed::Real = 5e-4
+  "Current loop sample period"
+  structural parameter Ts_current::Real = 5e-5
+  "Speed controller proportional gain (A/rpm)"
+  parameter Kp_n::Real = 0.0079
+  "Speed controller integral time"
+  parameter Ti_n::Time = 6.25e-3
+  "Current reference limit"
+  parameter I_max::Current = 8.0
+  "Current controller proportional gain (V/A)"
+  parameter Kp_i::Real = 4.0
+  "Current controller integral time"
+  parameter Ti_i::Time = 1e-3
+  "Voltage command limit"
+  parameter V_max::Voltage = 23.52
+relations
+  if digital
+    connect(n_ref, digital_ctrl.n_ref)
+    connect(n_meas, digital_ctrl.n_meas)
+    connect(i_meas, digital_ctrl.i_meas)
+    connect(digital_ctrl.v_ref, v_ref)
+  else
+    connect(n_ref, continuous_ctrl.n_ref)
+    connect(n_meas, continuous_ctrl.n_meas)
+    connect(i_meas, continuous_ctrl.i_meas)
+    connect(continuous_ctrl.v_ref, v_ref)
+  end
+metadata {
+  "Dyad": {
+    "icons": {"default": "dyad://LinearActuatorSystem/CascadeController.svg"},
+    "labels": [
+      {"label": "$(instance)", "x": 500, "y": -400, "rot": 0},
+      {"label": "speed PI: Kp=$(Kp_n), Ti=$(Ti_n)", "x": 500, "y": -240, "rot": 0, "attrs": {"font-size": "110", "fill": "#555"}},
+      {"label": "current PI: Kp=$(Kp_i), Ti=$(Ti_i)", "x": 500, "y": -100, "rot": 0, "attrs": {"font-size": "110", "fill": "#555"}}
+    ]
+  },
+  "_links": {
+    "n_ref": {"Dyad": {"placement": {"icon": {"iconName": "input", "x1": -100, "y1": 450, "x2": 0, "y2": 550}}}},
+    "n_meas": {"Dyad": {"placement": {"icon": {"iconName": "input", "x1": 200, "y1": 1000, "x2": 300, "y2": 1100, "rot": 270}}}},
+    "i_meas": {"Dyad": {"placement": {"icon": {"iconName": "input", "x1": 600, "y1": 1000, "x2": 700, "y2": 1100, "rot": 270}}}},
+    "v_ref": {"Dyad": {"placement": {"icon": {"iconName": "output", "x1": 1000, "y1": 450, "x2": 1100, "y2": 550}}}},
+    "digital_ctrl": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 400, "y1": 200, "x2": 600, "y2": 400, "rot": 0}}}},
+    "continuous_ctrl": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 400, "y1": 600, "x2": 600, "y2": 800, "rot": 0}}}}
+  }
+}
+end

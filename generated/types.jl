@@ -11,3 +11,5 @@ if isfile(joinpath((@__DIR__) |> Base.dirname, "dyad", "types.jl"))
   include(joinpath((@__DIR__) |> Base.dirname, "dyad", "types.jl"))
 end
 
+
+include("FrictionModel_type.jl")

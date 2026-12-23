@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <g fill="none" stroke="#000" stroke-width="28" stroke-linecap="round">
+    <!-- shafts -->
+    <line x1="0"    y1="500" x2="420" y2="500"/>
+    <line x1="1000" y1="500" x2="580" y2="500"/>
+    <!-- left friction plate -->
+    <line x1="420" y1="260" x2="420" y2="740"/>
+    <!-- right friction plate -->
+    <line x1="580" y1="260" x2="580" y2="740"/>
+  </g>
+  <!-- plate bodies -->
+  <rect x="356" y="260" width="64" height="480" fill="#000"/>
+  <rect x="580" y="260" width="64" height="480" fill="#000"/>
+  <!-- port labels -->
+  <text x="70"  y="420" font-family="Helvetica, Arial, sans-serif" font-size="120" fill="#000">R</text>
+  <text x="850" y="420" font-family="Helvetica, Arial, sans-serif" font-size="120" fill="#000">C</text>
+</svg>
