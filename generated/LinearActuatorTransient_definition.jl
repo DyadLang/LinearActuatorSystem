@@ -184,12 +184,27 @@ export LinearActuatorTransient__System
   var"maxiters"::Int = 0
   # Solve the model's linear algebraic loops inline during compilation. Turn this off if compilation fails because the equations have a cycle.
   var"inline_linear_sccs"::Bool = true
-  # 
   # Linear actuator with cascaded speed and current control.
   # 
   # 24 V DC link → averaged PWM + H-bridge → brushed DC motor → gearbox + lead screw + carriage.
   # A Hall-effect speed sensor closes the outer (speed, rpm) loop and an armature current sensor
   # closes the inner (current) loop.
+  # 
+  # By default the controller is digital: a discrete speed PI every `Ts_speed` and a C++
+  # current PI every `Ts_current` (`digital = true`). `digital = false` swaps in the
+  # continuous `CascadeController` with the same gains, for linearization. The friction law of
+  # the screw nut and bearings is the structural parameter `friction_law`.
+  # 
+  # ## Controller design
+  # * Current loop, 20 kHz (one sample per PWM period): the PI zero cancels the armature
+  #   pole, `Kp_i = L_a·ωc` and `Ti_i = L_a/R_a`, for a crossover `ωc` of 4000 rad/s. This
+  #   replaces the earlier Ziegler-Nichols tuning (`Kp_i = 9.738`, `Ti_i = 0.243 ms`), whose
+  #   ~10,000 rad/s crossover is too fast to sample at 20 kHz.
+  # * Speed loop, 2 kHz: `Ti_n = 4 Pu_n` and `Kp_n = 0.027 Ku_n` from the ultimate gain
+  #   `Ku_n = 0.2889 A/rpm` and period `Pu_n = 1.562 ms` measured on the continuous model
+  #   (crossover about 373 rad/s). The Ziegler-Nichols PI rule is unstable for this
+  #   integrating, Hall-lag-limited loop. At 1 kHz the extra sampling delay costs enough phase
+  #   that the speed overshoots by about 50 rpm after the load hit; at 2 kHz, by about 25 rpm.
   var"model"::Union{Nothing, System} = LinearActuatorSystem.LinearActuator(; name=:LinearActuator)
   __system::System = LinearActuatorTransient__System(; name, var"alg"=var"alg", var"start"=var"start", var"stop"=var"stop", var"abstol"=var"abstol", var"reltol"=var"reltol", var"saveat"=var"saveat", var"dtmax"=var"dtmax", var"dt"=var"dt", var"tstops"=var"tstops", var"automatic_discontinuity_detection"=var"automatic_discontinuity_detection", var"optimize"=var"optimize", var"progress"=var"progress", var"respecialize"=var"respecialize", var"specialization"=var"specialization", var"verbose"=var"verbose", var"log_file"=var"log_file", var"maxiters"=var"maxiters", var"inline_linear_sccs"=var"inline_linear_sccs")
 end

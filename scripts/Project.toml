@@ -1,0 +1,19 @@
+# Environment for the scripts and the walkthrough notebook: the package itself
+# plus plotting and statistics, which the package does not need.
+#
+#   julia +dyad-3.6.0 --project=scripts -e "using Pkg; Pkg.instantiate()"
+
+[deps]
+Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
+DyadInterface = "99806f68-afab-45ca-9d8c-ceff6bc61f54"
+GR = "28b8d3ca-fb5f-59d9-8090-bfdbd6d07a71"
+LinearActuatorSystem = "0a7a5803-689a-481d-9dc4-585b770a2492"
+OrdinaryDiffEqDefault = "50262376-6c5a-4cf5-baba-aaf4f84d72d7"
+Plots = "91a5bcdd-55d7-5caf-9e0b-520d859cae80"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+SymbolicIndexingInterface = "2efcf032-c050-4f8e-a9bb-153293bab1f5"
+
+[sources]
+LinearActuatorSystem = {path = ".."}

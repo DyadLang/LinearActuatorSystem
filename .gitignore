@@ -14,3 +14,9 @@
 /docs/src/components/
 /docs/src/tests
 /docs/src/connectors
+
+# Compiled C++ current controller (built from cpp/ on first use)
+/cpp/build/
+# Script outputs
+/plots/
+/scripts/Manifest*.toml

@@ -4,17 +4,28 @@ Linear actuator with cascaded speed and current control.
 24 V DC link → averaged PWM + H-bridge → brushed DC motor → gearbox + lead screw + carriage.
 A Hall-effect speed sensor closes the outer (speed, rpm) loop and an armature current sensor
 closes the inner (current) loop.
+
+By default the controller is digital: a discrete speed PI every `Ts_speed` and a C++
+current PI every `Ts_current` (`digital = true`). `digital = false` swaps in the
+continuous `CascadeController` with the same gains, for linearization. The friction law of
+the screw nut and bearings is the structural parameter `friction_law`.
+
+## Controller design
+* Current loop, 20 kHz (one sample per PWM period): the PI zero cancels the armature
+  pole, `Kp_i = L_a·ωc` and `Ti_i = L_a/R_a`, for a crossover `ωc` of 4000 rad/s. This
+  replaces the earlier Ziegler-Nichols tuning (`Kp_i = 9.738`, `Ti_i = 0.243 ms`), whose
+  ~10,000 rad/s crossover is too fast to sample at 20 kHz.
+* Speed loop, 2 kHz: `Ti_n = 4 Pu_n` and `Kp_n = 0.027 Ku_n` from the ultimate gain
+  `Ku_n = 0.2889 A/rpm` and period `Pu_n = 1.562 ms` measured on the continuous model
+  (crossover about 373 rad/s). The Ziegler-Nichols PI rule is unstable for this
+  integrating, Hall-lag-limited loop. At 1 kHz the extra sampling delay costs enough phase
+  that the speed overshoots by about 50 rpm after the load hit; at 2 kHz, by about 25 rpm.
 """
 component LinearActuator
   "Forward/reverse trapezoidal motor-speed reference, 3000 rpm cruise"
   profile = SpeedProfile(n_max = 3000.0) {^profile}
-  """
-  Cascaded PI control. Current loop: Ziegler-Nichols PI (Ku_i = 21.64 V/A, Pu_i = 0.2911 ms ->
-  Kp = 0.45 Ku_i, Ti = Pu_i/1.2; PM 29 deg). Speed loop: from the measured Ku_n = 0.2889 A/rpm and
-  Pu_n = 1.562 ms, Ti = 4 Pu_n and Kp = 0.027 Ku_n (PM 46 deg, crossover 373 rad/s, 28x below the
-  current loop); the Ziegler-Nichols PI rule is unstable for this integrating, Hall-lag-limited loop.
-  """
-  controller = CascadeController(Kp_n = 0.0079, Ti_n = 6.25e-3, I_max = 8.0, Kp_i = 9.738, Ti_i = 2.426e-4, V_max = m_max * V_dc) {^controller}
+  "Cascaded PI control, digital (discrete speed PI + C++ current PI) or continuous"
+  controller = ActuatorController(digital = digital, Ts_speed = Ts_speed, Ts_current = Ts_current, Kp_n = Kp_n, Ti_n = Ti_n, I_max = I_max, Kp_i = Kp_i, Ti_i = Ti_i, V_max = m_max * V_dc) {^controller}
   pwm = AveragedPWM(V_dc = V_dc, m_max = m_max, f_pwm = 20000.0) {^pwm}
   vdc_set = BlockComponents.Sources.Constant(k = V_dc) {^vdc_set}
   supply = ElectricalComponents.Analog.Sources.VoltageSource() {^supply}
@@ -25,8 +36,26 @@ component LinearActuator
   motor = DyadExampleComponents.DCMotor(R = R_a, L = L_a, k = k_m, J = J_m, f = f_m) {^motor}
   fixed_motor = RotationalComponents.Components.Fixed() {^fixed_motor}
   hall = HallSpeedSensor() {^hall}
-  drivetrain = LeadScrewDriveTrain() {^drivetrain}
+  drivetrain = LeadScrewDriveTrain(friction_law = friction_law) {^drivetrain}
   load_step = BlockComponents.Sources.Step(height = F_load, start_time = t_load) {^load_step}
+  "Friction law of the screw nut and bearings"
+  structural parameter friction_law::FrictionModel = FrictionModel.Stribeck()
+  "Digital controller (discrete speed PI + C++ current PI) if true, continuous if false"
+  structural parameter digital::Boolean = true
+  "Speed loop sample period (2 kHz)"
+  structural parameter Ts_speed::Real = 5e-4
+  "Current loop sample period (once per 20 kHz PWM period)"
+  structural parameter Ts_current::Real = 5e-5
+  "Speed controller proportional gain (A/rpm)"
+  parameter Kp_n::Real = 0.0079
+  "Speed controller integral time"
+  parameter Ti_n::Time = 6.25e-3
+  "Current reference limit"
+  parameter I_max::Current = 8.0
+  "Current controller proportional gain (V/A)"
+  parameter Kp_i::Real = 4.0
+  "Current controller integral time"
+  parameter Ti_i::Time = 1e-3
   "DC-link voltage"
   parameter V_dc::Voltage = 24.0
   "Maximum PWM modulation index"
@@ -45,6 +74,14 @@ component LinearActuator
   parameter F_load::Force = 800.0
   "Load force application time"
   parameter t_load::Time = 0.3
+  "Motor shaft speed (rpm)"
+  variable n_rpm::Real
+  "Speed reference (rpm)"
+  variable n_ref_rpm::Real
+  "Armature current"
+  variable i_a::Current
+  "Carriage position"
+  variable x_carriage::Length
 relations
   initial motor.L1.i = 0.0
   initial motor.inertia.w = 0.0
@@ -66,6 +103,10 @@ relations
   connect(motor.shaft, drivetrain.shaft, hall.spline) {^id27}
   connect(hall.n, controller.n_meas) {^id28}
   connect(load_step.y, drivetrain.f_load) {^id29}
+  n_rpm = motor.inertia.w * 60 / (2 * pi)
+  n_ref_rpm = profile.n_ref
+  i_a = current_sensor.i
+  x_carriage = drivetrain.carriage_mass.s
 metadata {
   "Dyad": {
     "icons": {"default": "dyad://LinearActuatorSystem/LinearActuator.svg"},
@@ -342,4 +383,54 @@ analysis LinearActuatorTransient
   extends TransientAnalysis(stop = 1.8, abstol = 1e-7, reltol = 1e-7)
   model = LinearActuator()
 relations
+end
+# ----------------------------------------------------------------------------
+# Variants
+# ----------------------------------------------------------------------------
+#
+# A variant is a named definition that extends the base actuator and fixes its
+# structural choices: one base model, a short definition per configuration,
+# and each one gets its own analyses and tests. (An analysis can override
+# ordinary parameters of its model but not structural ones, which is another
+# reason to give each configuration a name.) `LinearActuator` itself is the
+# Stribeck variant with the digital controller.
+
+"Variant: frictionless screw nut and bearings (idealised)."
+component LinearActuatorNoFriction
+  extends LinearActuator(friction_law = FrictionModel.NoFriction())
+end
+
+"Variant: viscous screw friction only."
+component LinearActuatorLinearFriction
+  extends LinearActuator(friction_law = FrictionModel.Linear())
+end
+
+"Variant: Coulomb + viscous screw friction."
+component LinearActuatorCoulombFriction
+  extends LinearActuator(friction_law = FrictionModel.Coulomb())
+end
+
+"Continuous twin: the same actuator with the continuous `CascadeController`, for linearization and comparison."
+component LinearActuatorContinuous
+  extends LinearActuator(digital = false)
+end
+
+analysis LinearActuatorNoFrictionTransient
+  extends TransientAnalysis(stop = 1.8, abstol = 1e-7, reltol = 1e-7)
+  model = LinearActuatorNoFriction()
+end
+
+analysis LinearActuatorLinearFrictionTransient
+  extends TransientAnalysis(stop = 1.8, abstol = 1e-7, reltol = 1e-7)
+  model = LinearActuatorLinearFriction()
+end
+
+analysis LinearActuatorCoulombFrictionTransient
+  extends TransientAnalysis(stop = 1.8, abstol = 1e-7, reltol = 1e-7)
+  model = LinearActuatorCoulombFriction()
+end
+
+analysis LinearActuatorContinuousTransient
+  extends TransientAnalysis(stop = 1.8, abstol = 1e-7, reltol = 1e-7)
+  model = LinearActuatorContinuous()
 end

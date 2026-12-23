@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <defs>
+    <linearGradient id="cpp" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e8564a"/>
+      <stop offset="100%" stop-color="#a8231a"/>
+    </linearGradient>
+  </defs>
+  <!-- same body as SpeedController / CurrentController -->
+  <rect x="70" y="180" width="860" height="640" rx="24" fill="url(#cpp)" stroke="#7d1810" stroke-width="14"/>
+  <text x="500" y="290" font-family="sans-serif" font-size="150" font-weight="bold"
+        text-anchor="middle" fill="#ffffff">Current</text>
+  <!-- code badge: the block runs compiled C++ -->
+  <rect x="250" y="360" width="500" height="250" rx="20" fill="#2b2b2b" stroke="#ffffff" stroke-width="12"/>
+  <text x="500" y="535" font-family="Consolas, Menlo, monospace" font-size="170" font-weight="bold"
+        text-anchor="middle" fill="#ffffff">C++</text>
+  <!-- sample-and-hold staircase -->
+  <polyline points="180,760 300,760 300,700 420,700 420,670 540,670 540,655 660,655 660,650 820,650"
+            fill="none" stroke="#ffe3df" stroke-width="16"/>
+  <text x="840" y="790" font-family="sans-serif" font-size="90"
+        text-anchor="end" fill="#ffe3df">PI(z)</text>
+</svg>

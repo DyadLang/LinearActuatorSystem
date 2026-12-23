@@ -5,8 +5,7 @@
 
 
 @doc Markdown.doc"""
-   LinearActuator(; name, V_dc, m_max, R_a, L_a, k_m, J_m, f_m, F_load, t_load, __overrides)
-
+   LinearActuator(; name, friction_law, digital, Ts_speed, Ts_current, Kp_n, Ti_n, I_max, Kp_i, Ti_i, V_dc, m_max, R_a, L_a, k_m, J_m, f_m, F_load, t_load, friction_law__d, friction_law__tau_C, friction_law__tau_brk, friction_law__w_brk, __overrides)
 
 Linear actuator with cascaded speed and current control.
 
@@ -14,10 +13,35 @@ Linear actuator with cascaded speed and current control.
 A Hall-effect speed sensor closes the outer (speed, rpm) loop and an armature current sensor
 closes the inner (current) loop.
 
+By default the controller is digital: a discrete speed PI every `Ts_speed` and a C++
+current PI every `Ts_current` (`digital = true`). `digital = false` swaps in the
+continuous `CascadeController` with the same gains, for linearization. The friction law of
+the screw nut and bearings is the structural parameter `friction_law`.
+
+## Controller design
+* Current loop, 20 kHz (one sample per PWM period): the PI zero cancels the armature
+  pole, `Kp_i = L_a·ωc` and `Ti_i = L_a/R_a`, for a crossover `ωc` of 4000 rad/s. This
+  replaces the earlier Ziegler-Nichols tuning (`Kp_i = 9.738`, `Ti_i = 0.243 ms`), whose
+  ~10,000 rad/s crossover is too fast to sample at 20 kHz.
+* Speed loop, 2 kHz: `Ti_n = 4 Pu_n` and `Kp_n = 0.027 Ku_n` from the ultimate gain
+  `Ku_n = 0.2889 A/rpm` and period `Pu_n = 1.562 ms` measured on the continuous model
+  (crossover about 373 rad/s). The Ziegler-Nichols PI rule is unstable for this
+  integrating, Hall-lag-limited loop. At 1 kHz the extra sampling delay costs enough phase
+  that the speed overshoots by about 50 rpm after the load hit; at 2 kHz, by about 25 rpm.
+
 ## Parameters:
 
 | Name         | Description                         | Units  |   Default value |
 | ------------ | ----------------------------------- | ------ | --------------- |
+| `friction_law`         | Friction law of the screw nut and bearings                         | --  |   FrictionModel.Stribeck() |
+| `digital`         | Digital controller (discrete speed PI + C++ current PI) if true, continuous if false                         | --  |   true |
+| `Ts_speed`         | Speed loop sample period (2 kHz)                         | --  |   5e-4 |
+| `Ts_current`         | Current loop sample period (once per 20 kHz PWM period)                         | --  |   5e-5 |
+| `Kp_n`         | Speed controller proportional gain (A/rpm)                         | --  |   0.0079 |
+| `Ti_n`         | Speed controller integral time                         | s  |   6.25e-3 |
+| `I_max`         | Current reference limit                         | A  |   8.0 |
+| `Kp_i`         | Current controller proportional gain (V/A)                         | --  |   4.0 |
+| `Ti_i`         | Current controller integral time                         | s  |   1e-3 |
 | `V_dc`         | DC-link voltage                         | V  |   24.0 |
 | `m_max`         | Maximum PWM modulation index                         | --  |   0.98 |
 | `R_a`         | Armature resistance                         | Ω  |   1.0 |
@@ -27,8 +51,17 @@ closes the inner (current) loop.
 | `f_m`         | Motor viscous friction                         | N.m.s/rad  |   1e-5 |
 | `F_load`         | External load force on the carriage (opposes extension)                         | N  |   800.0 |
 | `t_load`         | Load force application time                         | s  |   0.3 |
+
+## Variables
+
+| Name         | Description                         | Units  | 
+| ------------ | ----------------------------------- | ------ |
+| `n_rpm`         | Motor shaft speed (rpm)                         | --  |
+| `n_ref_rpm`         | Speed reference (rpm)                         | --  |
+| `i_a`         | Armature current                         | A  |
+| `x_carriage`         | Carriage position                         | m  |
 """
-@component function LinearActuator(; name = nothing, var"V_dc"=Float64(24.0), var"m_max"=0.98, var"R_a"=Float64(1.0), var"L_a"=0.001, var"k_m"=0.05, var"J_m"=0.00001, var"f_m"=0.00001, var"F_load"=Float64(800.0), var"t_load"=0.3, __overrides = Dict{String, Any}())
+@component function LinearActuator(; name = nothing, var"friction_law"=LinearActuatorSystem.FrictionModel.Stribeck(), var"digital"=true, var"Ts_speed"=0.0005, var"Ts_current"=0.00005, var"Kp_n"=0.0079, var"Ti_n"=0.00625, var"I_max"=Float64(8.0), var"Kp_i"=Float64(4.0), var"Ti_i"=0.001, var"V_dc"=Float64(24.0), var"m_max"=0.98, var"R_a"=Float64(1.0), var"L_a"=0.001, var"k_m"=0.05, var"J_m"=0.00001, var"f_m"=0.00001, var"F_load"=Float64(800.0), var"t_load"=0.3, var"friction_law__d"=nothing, var"friction_law__tau_C"=nothing, var"friction_law__tau_brk"=nothing, var"friction_law__w_brk"=nothing, __overrides = Dict{String, Any}())
   isnothing(name) && throw(ArgumentError("""
     The `name` keyword must be provided. Please consider using the `@named` macro,
     like so:
@@ -47,6 +80,15 @@ closes the inner (current) loop.
   __bindings = Dict{Symbolics.SymbolicT, Symbolics.SymbolicT}()
 
   ### Keyword argument overrides
+  haskey(__overrides, "friction_law") && (friction_law = pop!(__overrides, "friction_law"))
+  haskey(__overrides, "digital") && (digital = pop!(__overrides, "digital"))
+  haskey(__overrides, "Ts_speed") && (Ts_speed = pop!(__overrides, "Ts_speed"))
+  haskey(__overrides, "Ts_current") && (Ts_current = pop!(__overrides, "Ts_current"))
+  haskey(__overrides, "Kp_n") && (Kp_n = pop!(__overrides, "Kp_n"))
+  haskey(__overrides, "Ti_n") && (Ti_n = pop!(__overrides, "Ti_n"))
+  haskey(__overrides, "I_max") && (I_max = pop!(__overrides, "I_max"))
+  haskey(__overrides, "Kp_i") && (Kp_i = pop!(__overrides, "Kp_i"))
+  haskey(__overrides, "Ti_i") && (Ti_i = pop!(__overrides, "Ti_i"))
   haskey(__overrides, "V_dc") && (V_dc = pop!(__overrides, "V_dc"))
   haskey(__overrides, "m_max") && (m_max = pop!(__overrides, "m_max"))
   haskey(__overrides, "R_a") && (R_a = pop!(__overrides, "R_a"))
@@ -56,6 +98,10 @@ closes the inner (current) loop.
   haskey(__overrides, "f_m") && (f_m = pop!(__overrides, "f_m"))
   haskey(__overrides, "F_load") && (F_load = pop!(__overrides, "F_load"))
   haskey(__overrides, "t_load") && (t_load = pop!(__overrides, "t_load"))
+  haskey(__overrides, "friction_law.d") && (friction_law__d = pop!(__overrides, "friction_law.d"))
+  haskey(__overrides, "friction_law.tau_C") && (friction_law__tau_C = pop!(__overrides, "friction_law.tau_C"))
+  haskey(__overrides, "friction_law.tau_brk") && (friction_law__tau_brk = pop!(__overrides, "friction_law.tau_brk"))
+  haskey(__overrides, "friction_law.w_brk") && (friction_law__w_brk = pop!(__overrides, "friction_law.w_brk"))
 
   ### Structural Parameters (functions)
 
@@ -70,6 +116,25 @@ closes the inner (current) loop.
   ### Deferred assignment (default values that depend on final parameters)
 
   ### Symbolic Parameters
+  isnothing(friction_law__d) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Linear) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__d only applies when friction_law is Linear or Coulomb or Stribeck"))
+  isnothing(friction_law__tau_C) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__tau_C only applies when friction_law is Coulomb or Stribeck"))
+  isnothing(friction_law__tau_brk) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__tau_brk only applies when friction_law is Stribeck"))
+  isnothing(friction_law__w_brk) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__w_brk only applies when friction_law is Stribeck"))
+  __local__Kp_n = Kp_n
+  append!(__params, @parameters (Kp_n::Real), [description = "Speed controller proportional gain (A/rpm)"])
+  __dyad_seed_parameter!(__initial_conditions, __bindings, Kp_n, __local__Kp_n)
+  __local__Ti_n = Ti_n
+  append!(__params, @parameters (Ti_n::Real), [description = "Speed controller integral time"])
+  __dyad_seed_parameter!(__initial_conditions, __bindings, Ti_n, __local__Ti_n)
+  __local__I_max = I_max
+  append!(__params, @parameters (I_max::Real), [description = "Current reference limit"])
+  __dyad_seed_parameter!(__initial_conditions, __bindings, I_max, __local__I_max)
+  __local__Kp_i = Kp_i
+  append!(__params, @parameters (Kp_i::Real), [description = "Current controller proportional gain (V/A)"])
+  __dyad_seed_parameter!(__initial_conditions, __bindings, Kp_i, __local__Kp_i)
+  __local__Ti_i = Ti_i
+  append!(__params, @parameters (Ti_i::Real), [description = "Current controller integral time"])
+  __dyad_seed_parameter!(__initial_conditions, __bindings, Ti_i, __local__Ti_i)
   __local__V_dc = V_dc
   append!(__params, @parameters (V_dc::Real), [description = "DC-link voltage"])
   __dyad_seed_parameter!(__initial_conditions, __bindings, V_dc, __local__V_dc)
@@ -97,14 +162,65 @@ closes the inner (current) loop.
   __local__t_load = t_load
   append!(__params, @parameters (t_load::Real), [description = "Load force application time"])
   __dyad_seed_parameter!(__initial_conditions, __bindings, t_load, __local__t_load)
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Linear)
+    __local__friction_law__d = isnothing(friction_law__d) ? friction_law.d : friction_law__d
+    append!(__params, @parameters (friction_law__d::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__d, __local__friction_law__d)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb)
+    __local__friction_law__tau_C = isnothing(friction_law__tau_C) ? friction_law.tau_C : friction_law__tau_C
+    append!(__params, @parameters (friction_law__tau_C::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__tau_C, __local__friction_law__tau_C)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb)
+    __local__friction_law__d = isnothing(friction_law__d) ? friction_law.d : friction_law__d
+    append!(__params, @parameters (friction_law__d::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__d, __local__friction_law__d)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__tau_brk = isnothing(friction_law__tau_brk) ? friction_law.tau_brk : friction_law__tau_brk
+    append!(__params, @parameters (friction_law__tau_brk::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__tau_brk, __local__friction_law__tau_brk)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__tau_C = isnothing(friction_law__tau_C) ? friction_law.tau_C : friction_law__tau_C
+    append!(__params, @parameters (friction_law__tau_C::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__tau_C, __local__friction_law__tau_C)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__w_brk = isnothing(friction_law__w_brk) ? friction_law.w_brk : friction_law__w_brk
+    append!(__params, @parameters (friction_law__w_brk::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__w_brk, __local__friction_law__w_brk)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__d = isnothing(friction_law__d) ? friction_law.d : friction_law__d
+    append!(__params, @parameters (friction_law__d::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__d, __local__friction_law__d)
+  end
 
   ### Final Parameters (assignments)
 
   ### Final Path Parameters
 
   ### Variables (declarations)
+  append!(__vars, @variables (n_rpm(t)::Real), [description = "Motor shaft speed (rpm)"])
+  append!(__vars, @variables (n_ref_rpm(t)::Real), [description = "Speed reference (rpm)"])
+  append!(__vars, @variables (i_a(t)::Real), [description = "Armature current"])
+  append!(__vars, @variables (x_carriage(t)::Real), [description = "Carriage position"])
 
   ### Variables (assignments)
+  __ovr_n_rpm = pop!(__overrides, "n_rpm", nothing); isnothing(__ovr_n_rpm) || push!(__eqs, n_rpm ~ __ovr_n_rpm)
+  __ovr_n_rpm__initial = pop!(__overrides, "n_rpm.initial", nothing); isnothing(__ovr_n_rpm__initial) || (__initial_conditions[n_rpm] = __ovr_n_rpm__initial)
+  __ovr_n_rpm__guess = pop!(__overrides, "n_rpm.guess", nothing)
+  __ovr_n_ref_rpm = pop!(__overrides, "n_ref_rpm", nothing); isnothing(__ovr_n_ref_rpm) || push!(__eqs, n_ref_rpm ~ __ovr_n_ref_rpm)
+  __ovr_n_ref_rpm__initial = pop!(__overrides, "n_ref_rpm.initial", nothing); isnothing(__ovr_n_ref_rpm__initial) || (__initial_conditions[n_ref_rpm] = __ovr_n_ref_rpm__initial)
+  __ovr_n_ref_rpm__guess = pop!(__overrides, "n_ref_rpm.guess", nothing)
+  __ovr_i_a = pop!(__overrides, "i_a", nothing); isnothing(__ovr_i_a) || push!(__eqs, i_a ~ __ovr_i_a)
+  __ovr_i_a__initial = pop!(__overrides, "i_a.initial", nothing); isnothing(__ovr_i_a__initial) || (__initial_conditions[i_a] = __ovr_i_a__initial)
+  __ovr_i_a__guess = pop!(__overrides, "i_a.guess", nothing)
+  __ovr_x_carriage = pop!(__overrides, "x_carriage", nothing); isnothing(__ovr_x_carriage) || push!(__eqs, x_carriage ~ __ovr_x_carriage)
+  __ovr_x_carriage__initial = pop!(__overrides, "x_carriage.initial", nothing); isnothing(__ovr_x_carriage__initial) || (__initial_conditions[x_carriage] = __ovr_x_carriage__initial)
+  __ovr_x_carriage__guess = pop!(__overrides, "x_carriage.guess", nothing)
 
   ### Constants
   __constants = Any[]
@@ -113,9 +229,9 @@ closes the inner (current) loop.
   # Subcomponent profile of type LinearActuatorSystem.SpeedProfile
   __sub_profile_overrides = __pop_subcomponent_overrides!(__overrides, "profile")
   push!(__systems, @named profile = LinearActuatorSystem.SpeedProfile(; n_max=Float64(3000.0), __overrides = __sub_profile_overrides))
-  # Subcomponent controller of type LinearActuatorSystem.CascadeController
+  # Subcomponent controller of type LinearActuatorSystem.ActuatorController
   __sub_controller_overrides = __pop_subcomponent_overrides!(__overrides, "controller")
-  push!(__systems, @named controller = LinearActuatorSystem.CascadeController(; Kp_n=0.0079, Ti_n=0.00625, I_max=Float64(8.0), Kp_i=9.738, Ti_i=0.0002426, V_max=m_max * V_dc, __overrides = __sub_controller_overrides))
+  push!(__systems, @named controller = LinearActuatorSystem.ActuatorController(; digital=digital, Ts_speed=Ts_speed, Ts_current=Ts_current, Kp_n=Kp_n, Ti_n=Ti_n, I_max=I_max, Kp_i=Kp_i, Ti_i=Ti_i, V_max=m_max * V_dc, __overrides = __sub_controller_overrides))
   # Subcomponent pwm of type LinearActuatorSystem.AveragedPWM
   __sub_pwm_overrides = __pop_subcomponent_overrides!(__overrides, "pwm")
   push!(__systems, @named pwm = LinearActuatorSystem.AveragedPWM(; V_dc=V_dc, m_max=m_max, f_pwm=Float64(20000.0), __overrides = __sub_pwm_overrides))
@@ -148,7 +264,7 @@ closes the inner (current) loop.
   push!(__systems, @named hall = LinearActuatorSystem.HallSpeedSensor(; __overrides = __sub_hall_overrides))
   # Subcomponent drivetrain of type LinearActuatorSystem.LeadScrewDriveTrain
   __sub_drivetrain_overrides = __pop_subcomponent_overrides!(__overrides, "drivetrain")
-  push!(__systems, @named drivetrain = LinearActuatorSystem.LeadScrewDriveTrain(; __overrides = __sub_drivetrain_overrides))
+  push!(__systems, @named drivetrain = LinearActuatorSystem.LeadScrewDriveTrain(; friction_law=friction_law, __overrides = __sub_drivetrain_overrides))
   # Subcomponent load_step of type BlockComponents.Sources.Step
   __sub_load_step_overrides = __pop_subcomponent_overrides!(__overrides, "load_step")
   push!(__systems, @named load_step = BlockComponents.Sources.Step(; height=F_load, start_time=t_load, __overrides = __sub_load_step_overrides))
@@ -157,6 +273,10 @@ closes the inner (current) loop.
   isempty(__overrides) || throw(ArgumentError("overrides: [$(join(keys(__overrides), ", "))] don't match names found in model. These names may exist in the model but could have been conditionally excluded. Override keys are dotted paths as written in Dyad source (e.g. inner.rate)."))
 
   ### Guesses
+  isnothing(__ovr_n_rpm__guess) || (__guesses[n_rpm] = __ovr_n_rpm__guess)
+  isnothing(__ovr_n_ref_rpm__guess) || (__guesses[n_ref_rpm] = __ovr_n_ref_rpm__guess)
+  isnothing(__ovr_i_a__guess) || (__guesses[i_a] = __ovr_i_a__guess)
+  isnothing(__ovr_x_carriage__guess) || (__guesses[x_carriage] = __ovr_x_carriage__guess)
 
   ### Initialization Equations
   push!(__initialization_eqs, motor.L1.i ~ 0.0)
@@ -166,6 +286,10 @@ closes the inner (current) loop.
   __assertions = []
 
   ### Equations
+  push!(__eqs, n_rpm ~ motor.inertia.w * 60 / (2 * pi))
+  push!(__eqs, n_ref_rpm ~ profile.n_ref)
+  push!(__eqs, i_a ~ current_sensor.i)
+  push!(__eqs, x_carriage ~ drivetrain.carriage_mass.s)
   push!(__eqs, connect(controller.v_ref, :u_v, pwm.v_ref))
   push!(__eqs, connect(current_sensor.i, :y_i, controller.i_meas))
   push!(__eqs, connect(hall.n, :y_n, controller.n_meas))

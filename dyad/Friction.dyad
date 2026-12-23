@@ -1,0 +1,129 @@
+# ============================================================================
+# Drivetrain friction, with selectable laws
+# ============================================================================
+#
+# Lead-screw nuts and screw bearings are where most of an actuator's friction
+# lives, and it is the least well known part of the model. This file writes
+# that friction as our own acausal component, to show what a library
+# component is made of:
+#
+#   1. Connectors. We reuse the standard rotational `Spline`, whose across
+#      variable is the angle `phi` and whose through variable is the torque
+#      `tau` (positive when it flows INTO the component), so the element plugs
+#      straight into the library's gears, inertias and sensors.
+#   2. Across relation: relative speed from the difference of the two angles.
+#   3. Through relation: the torque entering one side leaves the other (the
+#      element stores no energy and has no inertia).
+#   4. The constitutive law, chosen by an enum.
+#
+# The enum lists the variants, each carrying only the data it needs. The
+# component takes it as a *structural* parameter and a `switch` picks the
+# equations when the model is built, so a model compiled for `NoFriction`
+# simply contains no friction equation. Every numeric field becomes a tunable
+# parameter of the compiled model (`drivetrain.friction.law__tau_C`, ...), so
+# Monte Carlo runs and optimizers can vary them without rebuilding.
+#
+# The default values are sized for the screw shaft of `LinearActuator`
+# (600 rpm = 62.8 rad/s at cruise): a 0.04 N·m Coulomb torque there is the
+# same as a 50 N drag on the carriage, or 0.16 A of extra motor current.
+
+enum FrictionModel =
+  | NoFriction
+  | Linear(d::Real = 5e-4)
+  | Coulomb(tau_C::Real = 0.04, d::Real = 5e-4)
+  | Stribeck(tau_brk::Real = 0.08, tau_C::Real = 0.04, w_brk::Real = 2.0, d::Real = 5e-4)
+
+"""
+Rotational friction between a shaft side `spline_a` and a housing side
+`spline_b`, with a selectable law. `w` is the speed of the shaft relative to
+the housing.
+
+| Case | Friction torque |
+|---|---|
+| `NoFriction` | `0` |
+| `Linear(d)` | `d·w` (viscous) |
+| `Coulomb(tau_C, d)` | `tau_C·tanh(w/w_reg) + d·w` |
+| `Stribeck(tau_brk, tau_C, w_brk, d)` | `√(2e)·(tau_brk − tau_C)·e^(−(w/w_st)²)·w/w_st + tau_C·tanh(w/w_coul) + d·w` |
+
+The sign function is smoothed with `tanh` over a small regularisation speed,
+so the model stays differentiable through zero speed; a hard `sign()` would
+make the solver chatter at standstill (`Coulomb` uses `w_reg`, `Stribeck`
+uses `w_coul = w_brk/10`). The Stribeck form is the one used by the Simscape
+Foundation Library `Rotational Friction` block (`w_st = √2·w_brk`); its
+peak, at `w = w_brk`, is `tau_brk` (plus the small viscous term).
+"""
+component Friction
+  "Shaft side (the moving part)"
+  spline_a = Spline() {^spline_a}
+  "Housing side (usually grounded)"
+  spline_b = Spline() {^spline_b}
+  "Friction law"
+  structural parameter law::FrictionModel = FrictionModel.Stribeck()
+  "Regularisation speed for the Coulomb sign transition"
+  parameter w_reg::AngularVelocity = 0.05
+  "Relative angle, shaft minus housing"
+  variable phi_rel::Angle
+  "Relative speed, shaft minus housing"
+  variable w::AngularVelocity
+  "Friction torque, opposing w"
+  variable tau_f::Torque
+relations
+  # across: only the difference of the two potentials matters
+  phi_rel = spline_a.phi - spline_b.phi
+  w = der(phi_rel)
+  # through: what enters at the shaft leaves at the housing
+  spline_a.tau = tau_f
+  spline_b.tau = -tau_f
+  # the law
+  switch law
+    case NoFriction
+      tau_f = 0
+    case Linear
+      tau_f = law.d * w
+    case Coulomb
+      tau_f = law.tau_C * tanh(w / w_reg) + law.d * w
+    case Stribeck
+      # Stribeck hump peaking at tau_brk when w = w_brk, plus Coulomb and viscous
+      tau_f = sqrt(2 * exp(1)) * (law.tau_brk - law.tau_C) * exp(-(w / (sqrt(2) * law.w_brk)) ^ 2) * w / (sqrt(2) * law.w_brk) + law.tau_C * tanh(w / (law.w_brk / 10)) + law.d * w
+  end
+metadata {
+  "Dyad": {"icons": {"default": "dyad://LinearActuatorSystem/RotationalFriction.svg"}},
+  "_links": {
+    "spline_a": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": -50, "y1": 450, "x2": 50, "y2": 550, "rot": 0}}
+      }
+    },
+    "spline_b": {
+      "Dyad": {
+        "placement": {"icon": {"iconName": "default", "x1": 950, "y1": 450, "x2": 1050, "y2": 550, "rot": 0}}
+      }
+    }
+  }
+}
+end
+
+"""
+Friction curves on their own: the library's velocity source drives each law
+through a speed ramp from −5 to 5 rad/s, so the torque–speed characteristics
+can be plotted side by side.
+"""
+example component FrictionCurves
+  ramp = BlockComponents.Sources.Ramp(offset = -5.0, height = 10.0, duration = 1.0)
+  drive = RotationalComponents.Sources.VelocitySource(ref_type = RotationalComponents.Sources.ReferenceType.Exact())
+  ground = RotationalComponents.Components.Fixed()
+  f_none = Friction(law = FrictionModel.NoFriction())
+  f_lin = Friction(law = FrictionModel.Linear())
+  f_coul = Friction(law = FrictionModel.Coulomb())
+  f_strib = Friction(law = FrictionModel.Stribeck())
+relations
+  initial drive.spline.phi = 0
+  connect(ramp.y, drive.w_ref)
+  connect(drive.spline, f_none.spline_a, f_lin.spline_a, f_coul.spline_a, f_strib.spline_a)
+  connect(drive.support, ground.spline, f_none.spline_b, f_lin.spline_b, f_coul.spline_b, f_strib.spline_b)
+end
+
+analysis FrictionCurvesAnalysis
+  extends TransientAnalysis(stop = 1.0, saveat = 1e-3)
+  model = FrictionCurves()
+end

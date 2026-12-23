@@ -5,7 +5,9 @@ Motor shaft → reduction gearbox (`gear_ratio`) → screw shaft inertia → lea
 (`ratio = 2π / lead`) → carriage mass on a guide with viscous friction. An external load
 force `f_load` acts on the carriage; positive `f_load` opposes extension (positive `s`).
 
-Gearbox and screw are ideal (lossless, backlash-free, rigid). All housings are fixed to
+Gearbox and screw are rigid and backlash-free. Friction in the screw nut and bearings acts
+on the screw shaft through a `Friction` element whose law is the structural parameter
+`friction_law` (default `NoFriction`). All housings are fixed to
 ground inside the component.
 """
 component LeadScrewDriveTrain
@@ -17,6 +19,8 @@ component LeadScrewDriveTrain
   f_load = RealInput() {^f_load}
   gearbox = RotationalComponents.Components.IdealGear(ratio = gear_ratio) {^gearbox}
   screw_inertia = RotationalComponents.Components.Inertia(J = J_screw) {^screw_inertia}
+  "Screw nut and bearing friction"
+  friction = Friction(law = friction_law) {^friction}
   lead_screw = TranslationalComponents.Components.IdealGearR2T(ratio = 2 * pi / lead) {^lead_screw}
   carriage_mass = TranslationalComponents.Components.Mass(m = m_carriage) {^carriage_mass}
   guide_friction = TranslationalComponents.Components.Damper(d = d_guide) {^guide_friction}
@@ -25,6 +29,8 @@ component LeadScrewDriveTrain
   fixed_t = TranslationalComponents.Components.Fixed() {^fixed_t}
   "Reaction point of the external load force"
   fixed_load = TranslationalComponents.Components.Fixed() {^fixed_load}
+  "Friction law of the screw nut and bearings"
+  structural parameter friction_law::FrictionModel = FrictionModel.NoFriction()
   "Gearbox reduction ratio (motor speed / screw speed)"
   parameter gear_ratio::Real = 5.0
   "Screw lead (carriage travel per screw revolution)"
@@ -38,8 +44,8 @@ component LeadScrewDriveTrain
 relations
   connect(shaft, gearbox.spline_a) {^c1}
   connect(gearbox.spline_b, screw_inertia.spline_a) {^c2}
-  connect(screw_inertia.spline_b, lead_screw.spline) {^c3}
-  connect(gearbox.support, lead_screw.support_r, fixed_r.spline) {^c4}
+  connect(screw_inertia.spline_b, lead_screw.spline, friction.spline_a) {^c3}
+  connect(gearbox.support, lead_screw.support_r, fixed_r.spline, friction.spline_b) {^c4}
   connect(lead_screw.flange, carriage_mass.flange_a) {^c5}
   connect(carriage_mass.flange_b, guide_friction.flange_a, load_force.flange_a, carriage) {^c6}
   connect(lead_screw.support_t, guide_friction.flange_b, fixed_t.flange) {^c7}
@@ -86,6 +92,7 @@ metadata {
     },
     "gearbox": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 100, "y1": 330, "x2": 240, "y2": 470, "rot": 0}}}},
     "screw_inertia": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 300, "y1": 330, "x2": 440, "y2": 470, "rot": 0}}}},
+    "friction": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 400, "y1": 530, "x2": 500, "y2": 630, "rot": 270}}}},
     "lead_screw": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 500, "y1": 330, "x2": 640, "y2": 470, "rot": 0}}}},
     "carriage_mass": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 700, "y1": 330, "x2": 840, "y2": 470, "rot": 0}}}},
     "guide_friction": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 860, "y1": 560, "x2": 960, "y2": 660, "rot": 90}}}},
@@ -95,12 +102,23 @@ metadata {
     "fixed_load": {"Dyad": {"placement": {"diagram": {"iconName": "default", "x1": 890, "y1": 230, "x2": 970, "y2": 310, "rot": 0}}}},
     "c1": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
     "c2": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
-    "c3": {"Dyad": {"edges": [{"S": 1, "M": [], "E": 2}], "renderStyle": "standard"}},
+    "c3": {
+      "Dyad": {
+        "edges": [
+          {"S": 1, "M": [], "E": -1},
+          {"S": -1, "M": [], "E": 2},
+          {"S": -1, "M": [], "E": 3}
+        ],
+        "junctions": [{"x": 470, "y": 400}],
+        "renderStyle": "standard"
+      }
+    },
     "c4": {
       "Dyad": {
         "edges": [
           {"S": 1, "M": [{"x": 170, "y": 680}], "E": -1},
           {"S": 2, "M": [{"x": 521, "y": 680}], "E": -1},
+          {"S": 4, "M": [{"x": 450, "y": 680}], "E": -1},
           {"S": -1, "M": [], "E": 3}
         ],
         "junctions": [{"x": 350, "y": 680}],

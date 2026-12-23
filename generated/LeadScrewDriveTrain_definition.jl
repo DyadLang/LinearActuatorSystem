@@ -5,8 +5,7 @@
 
 
 @doc Markdown.doc"""
-   LeadScrewDriveTrain(; name, gear_ratio, lead, J_screw, m_carriage, d_guide, __overrides)
-
+   LeadScrewDriveTrain(; name, friction_law, gear_ratio, lead, J_screw, m_carriage, d_guide, friction_law__d, friction_law__tau_C, friction_law__tau_brk, friction_law__w_brk, __overrides)
 
 Rigid lead-screw drive train of a linear actuator.
 
@@ -14,13 +13,16 @@ Motor shaft → reduction gearbox (`gear_ratio`) → screw shaft inertia → lea
 (`ratio = 2π / lead`) → carriage mass on a guide with viscous friction. An external load
 force `f_load` acts on the carriage; positive `f_load` opposes extension (positive `s`).
 
-Gearbox and screw are ideal (lossless, backlash-free, rigid). All housings are fixed to
+Gearbox and screw are rigid and backlash-free. Friction in the screw nut and bearings acts
+on the screw shaft through a `Friction` element whose law is the structural parameter
+`friction_law` (default `NoFriction`). All housings are fixed to
 ground inside the component.
 
 ## Parameters:
 
 | Name         | Description                         | Units  |   Default value |
 | ------------ | ----------------------------------- | ------ | --------------- |
+| `friction_law`         | Friction law of the screw nut and bearings                         | --  |   FrictionMod...oFriction() |
 | `gear_ratio`         | Gearbox reduction ratio (motor speed / screw speed)                         | --  |   5.0 |
 | `lead`         | Screw lead (carriage travel per screw revolution)                         | m  |   0.005 |
 | `J_screw`         | Screw shaft inertia                         | kg.m2  |   1e-6 |
@@ -33,7 +35,7 @@ ground inside the component.
  * `carriage` - This connector represents a mechanical flange with position and force as the potential and flow variables, respectively. ([`Flange`](@ref))
  * `f_load` - This connector represents a real signal as an input to a component ([`RealInput`](@ref))
 """
-@component function LeadScrewDriveTrain(; name = nothing, var"gear_ratio"=Float64(5.0), var"lead"=0.005, var"J_screw"=0.000001, var"m_carriage"=Float64(10.0), var"d_guide"=Float64(100.0), __overrides = Dict{String, Any}())
+@component function LeadScrewDriveTrain(; name = nothing, var"friction_law"=LinearActuatorSystem.FrictionModel.NoFriction(), var"gear_ratio"=Float64(5.0), var"lead"=0.005, var"J_screw"=0.000001, var"m_carriage"=Float64(10.0), var"d_guide"=Float64(100.0), var"friction_law__d"=nothing, var"friction_law__tau_C"=nothing, var"friction_law__tau_brk"=nothing, var"friction_law__w_brk"=nothing, __overrides = Dict{String, Any}())
   isnothing(name) && throw(ArgumentError("""
     The `name` keyword must be provided. Please consider using the `@named` macro,
     like so:
@@ -52,11 +54,16 @@ ground inside the component.
   __bindings = Dict{Symbolics.SymbolicT, Symbolics.SymbolicT}()
 
   ### Keyword argument overrides
+  haskey(__overrides, "friction_law") && (friction_law = pop!(__overrides, "friction_law"))
   haskey(__overrides, "gear_ratio") && (gear_ratio = pop!(__overrides, "gear_ratio"))
   haskey(__overrides, "lead") && (lead = pop!(__overrides, "lead"))
   haskey(__overrides, "J_screw") && (J_screw = pop!(__overrides, "J_screw"))
   haskey(__overrides, "m_carriage") && (m_carriage = pop!(__overrides, "m_carriage"))
   haskey(__overrides, "d_guide") && (d_guide = pop!(__overrides, "d_guide"))
+  haskey(__overrides, "friction_law.d") && (friction_law__d = pop!(__overrides, "friction_law.d"))
+  haskey(__overrides, "friction_law.tau_C") && (friction_law__tau_C = pop!(__overrides, "friction_law.tau_C"))
+  haskey(__overrides, "friction_law.tau_brk") && (friction_law__tau_brk = pop!(__overrides, "friction_law.tau_brk"))
+  haskey(__overrides, "friction_law.w_brk") && (friction_law__w_brk = pop!(__overrides, "friction_law.w_brk"))
 
   ### Structural Parameters (functions)
 
@@ -71,6 +78,10 @@ ground inside the component.
   ### Deferred assignment (default values that depend on final parameters)
 
   ### Symbolic Parameters
+  isnothing(friction_law__d) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Linear) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__d only applies when friction_law is Linear or Coulomb or Stribeck"))
+  isnothing(friction_law__tau_C) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__tau_C only applies when friction_law is Coulomb or Stribeck"))
+  isnothing(friction_law__tau_brk) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__tau_brk only applies when friction_law is Stribeck"))
+  isnothing(friction_law__w_brk) || __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck) || throw(ArgumentError("friction_law__w_brk only applies when friction_law is Stribeck"))
   __local__gear_ratio = gear_ratio
   append!(__params, @parameters (gear_ratio::Real), [description = "Gearbox reduction ratio (motor speed / screw speed)"])
   __dyad_seed_parameter!(__initial_conditions, __bindings, gear_ratio, __local__gear_ratio)
@@ -86,6 +97,41 @@ ground inside the component.
   __local__d_guide = d_guide
   append!(__params, @parameters (d_guide::Real), [description = "Viscous friction coefficient of the carriage guide"])
   __dyad_seed_parameter!(__initial_conditions, __bindings, d_guide, __local__d_guide)
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Linear)
+    __local__friction_law__d = isnothing(friction_law__d) ? friction_law.d : friction_law__d
+    append!(__params, @parameters (friction_law__d::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__d, __local__friction_law__d)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb)
+    __local__friction_law__tau_C = isnothing(friction_law__tau_C) ? friction_law.tau_C : friction_law__tau_C
+    append!(__params, @parameters (friction_law__tau_C::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__tau_C, __local__friction_law__tau_C)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Coulomb)
+    __local__friction_law__d = isnothing(friction_law__d) ? friction_law.d : friction_law__d
+    append!(__params, @parameters (friction_law__d::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__d, __local__friction_law__d)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__tau_brk = isnothing(friction_law__tau_brk) ? friction_law.tau_brk : friction_law__tau_brk
+    append!(__params, @parameters (friction_law__tau_brk::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__tau_brk, __local__friction_law__tau_brk)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__tau_C = isnothing(friction_law__tau_C) ? friction_law.tau_C : friction_law__tau_C
+    append!(__params, @parameters (friction_law__tau_C::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__tau_C, __local__friction_law__tau_C)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__w_brk = isnothing(friction_law__w_brk) ? friction_law.w_brk : friction_law__w_brk
+    append!(__params, @parameters (friction_law__w_brk::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__w_brk, __local__friction_law__w_brk)
+  end
+  if __dyad_isa_variant(friction_law, LinearActuatorSystem.FrictionModel.Stribeck)
+    __local__friction_law__d = isnothing(friction_law__d) ? friction_law.d : friction_law__d
+    append!(__params, @parameters (friction_law__d::Real))
+    __dyad_seed_parameter!(__initial_conditions, __bindings, friction_law__d, __local__friction_law__d)
+  end
 
   ### Final Parameters (assignments)
 
@@ -108,6 +154,9 @@ ground inside the component.
   # Subcomponent screw_inertia of type RotationalComponents.Components.Inertia
   __sub_screw_inertia_overrides = __pop_subcomponent_overrides!(__overrides, "screw_inertia")
   push!(__systems, @named screw_inertia = RotationalComponents.Components.Inertia(; J=J_screw, __overrides = __sub_screw_inertia_overrides))
+  # Subcomponent friction of type LinearActuatorSystem.Friction
+  __sub_friction_overrides = __pop_subcomponent_overrides!(__overrides, "friction")
+  push!(__systems, @named friction = LinearActuatorSystem.Friction(; law=friction_law, __overrides = __sub_friction_overrides))
   # Subcomponent lead_screw of type TranslationalComponents.Components.IdealGearR2T
   __sub_lead_screw_overrides = __pop_subcomponent_overrides!(__overrides, "lead_screw")
   push!(__systems, @named lead_screw = TranslationalComponents.Components.IdealGearR2T(; ratio=2 * pi / lead, __overrides = __sub_lead_screw_overrides))
@@ -143,8 +192,8 @@ ground inside the component.
   ### Equations
   push!(__eqs, connect(shaft, gearbox.spline_a))
   push!(__eqs, connect(gearbox.spline_b, screw_inertia.spline_a))
-  push!(__eqs, connect(screw_inertia.spline_b, lead_screw.spline))
-  push!(__eqs, connect(gearbox.support, lead_screw.support_r, fixed_r.spline))
+  push!(__eqs, connect(screw_inertia.spline_b, lead_screw.spline, friction.spline_a))
+  push!(__eqs, connect(gearbox.support, lead_screw.support_r, fixed_r.spline, friction.spline_b))
   push!(__eqs, connect(lead_screw.flange, carriage_mass.flange_a))
   push!(__eqs, connect(carriage_mass.flange_b, guide_friction.flange_a, load_force.flange_a, carriage))
   push!(__eqs, connect(lead_screw.support_t, guide_friction.flange_b, fixed_t.flange))
